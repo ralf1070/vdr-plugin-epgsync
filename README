@@ -14,7 +14,9 @@ use SVDRP or streamdev's VTP to download the EPG.
 
 Requirements:
 -------------
-- plugin svdrpservice >= 0.0.2 (available via http://vdr.schmirler.de)
+- plugin svdrpservice >= 0.0.2 (available via http://vdr.schmirler.de),
+  unless VDR >= 2.3.1 is connected to the remote VDR through its own
+  SVDRP peering (see "Using VDR's SVDRP peering" below)
 
 Installation:
 -------------
@@ -149,6 +151,22 @@ to get the remote channel list. For each channel in this list, epgsync
 sends an "LSTE <channel number>", processes the reply and sleeps for a few
 millis. So in the end epgsync imports the EPG of all remote channels. It
 is not necessary to enable "Update now and next first".
+
+Using VDR's SVDRP peering
+-------------------------
+Since version 2.3.1 VDR keeps SVDRP connections to the other VDRs in
+the local network by itself (see "SVDRPPeering" in VDR's setup). If
+plugin svdrpservice is not loaded, epgsync uses the connection to the
+remote VDR given as "SVDRPDefaultHost" in VDR's setup, or the only
+remote VDR if there is no default host. The settings "Server IP",
+"Server port" and "Connection attempts" are not used then.
+
+At startup the connection is there only once the VDRs have discovered
+each other, so epgsync waits up to 120 seconds for it.
+
+While a command is executed, VDR's SVDRP connection can't be used by
+anything else, so epgsync always syncs channel by channel in this mode,
+regardless of "Sync channel by channel".
 
 SVDRP
 -----
