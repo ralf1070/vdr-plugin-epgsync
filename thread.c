@@ -112,21 +112,32 @@ void cEpgSyncThread::Action() {
 					lock = new cSchedulesLock();
 				if (cSchedules::Schedules(*lock)->GetSchedule(channel)) {
 					DELETENULL(lock);
-#else
-			LOCK_CHANNELS_READ;
-			for (const cChannel *channel = Channels->First(); channel && Running();
-					channel = Channels->Next(channel)) {
-				LOCK_SCHEDULES_READ;
-				if (Schedules->GetSchedule(channel)) {
-#endif
 					if (CmdLSTE(f, *channel->GetChannelID().ToString())) {
 						AddSchedule(f);
 					}
 					cCondWait::SleepMs(EPGSYNC_SLEEPMS);
 				}
 			}
-#if APIVERSNUM < 20301
 			DELETENULL(lock);
+#else
+			// AddSchedule() needs write locks on channels and schedules,
+			// so the channels are collected before
+			cStringList channelIds;
+			{
+				LOCK_CHANNELS_READ;
+				LOCK_SCHEDULES_READ;
+				for (const cChannel *channel = Channels->First(); channel;
+						channel = Channels->Next(channel)) {
+					if (Schedules->GetSchedule(channel))
+						channelIds.Append(strdup(channel->GetChannelID().ToString()));
+				}
+			}
+			for (int i = 0; i < channelIds.Size() && Running(); i++) {
+				if (CmdLSTE(f, channelIds[i])) {
+					AddSchedule(f);
+				}
+				cCondWait::SleepMs(EPGSYNC_SLEEPMS);
+			}
 #endif
 		}
 		else {
