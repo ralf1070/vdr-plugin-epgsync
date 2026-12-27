@@ -17,9 +17,13 @@ class cEpgSyncThread: public cThread {
 	private:
 		cPlugin *plugin;
 		SvdrpConnection_v1_0 svdrp;
+		cString serverName;
 		time_t last;
 	protected:
 		virtual void Action();
+		bool Connect();
+		void Disconnect();
+		void Execute(SvdrpCommand_v1_0 &Cmd, const char *Command);
 		bool CmdLSTE(FILE *f, const char *Arg = NULL);
 		void AddSchedule(FILE *f);
 	public:

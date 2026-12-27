@@ -3,6 +3,8 @@
 #include <vdr/channels.h>
 #include <vdr/skins.h>
 #include <vdr/i18n.h>
+#include <vdr/config.h>
+#include <vdr/svdrp.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <sys/types.h>
@@ -11,6 +13,7 @@
 #include "thread.h"
 
 #define EPGSYNC_SLEEPMS 30
+#define EPGSYNC_PEERTIMEOUT 120 // seconds to wait for VDR's own SVDRP connection
 
 bool IsType(const cChannel* Channel, eChannelTypes Type)
 {
@@ -66,23 +69,14 @@ void cEpgSyncThread::Action() {
 	SetPriority(15);
 
 	plugin = cPluginManager::GetPlugin("svdrpservice");
+#if APIVERSNUM < 20301
 	if (!plugin) {
 		esyslog("EpgSync: Plugin svdrpservice not available");
 		return;
 	}
+#endif
 
-	svdrp.handle = -1;
-
-	for (int i = 0; svdrp.handle < 0 && i < EpgSyncSetup.connectAttempts && Running(); i++) {
-		if (i > 0)
-			cCondWait::SleepMs((1 << i) * 1000);
-		svdrp.serverIp = EpgSyncSetup.serverIp;
-		svdrp.serverPort = EpgSyncSetup.serverPort;
-		svdrp.shared = EpgSyncSetup.channelByChannel;
-		plugin->Service("SvdrpConnection-v1.0", &svdrp);
-	}
-
-	if (svdrp.handle < 0) {
+	if (!Connect()) {
 		Skins.QueueMessage(mtError, tr("EpgSync: Unable to connect to Server"));
 		return;
 	}
@@ -90,7 +84,7 @@ void cEpgSyncThread::Action() {
 	FILE *f = tmpfile();
 	if (!f) {
 		esyslog("EpgSync: Unable to open temporary file");
-		plugin->Service("SvdrpConnection-v1.0", &svdrp);
+		Disconnect();
 		return;
 	}
 
@@ -99,7 +93,9 @@ void cEpgSyncThread::Action() {
 		AddSchedule(f);
 	}
 
-	if (EpgSyncSetup.channelByChannel) {
+	// VDR's own SVDRP connection is locked while a command is executed,
+	// so it is used channel by channel
+	if (EpgSyncSetup.channelByChannel || !plugin) {
 		// Get channel by channel
 		if (EpgSyncSetup.redirectChannels == rcmId) {
 			// Direct import, no mapping:
@@ -144,10 +140,7 @@ void cEpgSyncThread::Action() {
 			// Map channels by name:
 			// loop through remote channel list, get channels by number
 			SvdrpCommand_v1_0 cmd;
-			cmd.command = "LSTC\r\n";
-			cmd.handle = svdrp.handle;
-
-			plugin->Service("SvdrpCommand-v1.0", &cmd);
+			Execute(cmd, "LSTC");
 
 			if (cmd.responseCode == 250) {
 				for (cLine *line = cmd.reply.First(); line && Running();
@@ -179,20 +172,83 @@ void cEpgSyncThread::Action() {
 	}
 	fclose(f);
 
-	plugin->Service("SvdrpConnection-v1.0", &svdrp);
+	Disconnect();
 	cSchedules::Cleanup(true);
 	last = time(NULL);
 }
 
+bool cEpgSyncThread::Connect() {
+	if (plugin) {
+		svdrp.handle = -1;
+		for (int i = 0; svdrp.handle < 0 && i < EpgSyncSetup.connectAttempts && Running(); i++) {
+			if (i > 0)
+				cCondWait::SleepMs((1 << i) * 1000);
+			svdrp.serverIp = EpgSyncSetup.serverIp;
+			svdrp.serverPort = EpgSyncSetup.serverPort;
+			svdrp.shared = EpgSyncSetup.channelByChannel;
+			plugin->Service("SvdrpConnection-v1.0", &svdrp);
+		}
+		return svdrp.handle >= 0;
+	}
+#if APIVERSNUM >= 20301
+	// Without svdrpservice the connection of VDR to its default host
+	// (or to its only peer) is used. It is there only once the VDRs
+	// have discovered each other, which may take a while after startup.
+	for (int i = 0; i < EPGSYNC_PEERTIMEOUT && Running(); i++) {
+		cStringList serverNames;
+		if (GetSVDRPServerNames(&serverNames)) {
+			if (*Setup.SVDRPDefaultHost) {
+				if (serverNames.Find(Setup.SVDRPDefaultHost) >= 0) {
+					serverName = Setup.SVDRPDefaultHost;
+					return true;
+				}
+			}
+			else if (serverNames.Size() == 1) {
+				serverName = serverNames[0];
+				return true;
+			}
+		}
+		cCondWait::SleepMs(1000);
+	}
+	esyslog("EpgSync: No SVDRP connection to %s", *Setup.SVDRPDefaultHost ? Setup.SVDRPDefaultHost : "a single remote VDR");
+#endif
+	return false;
+}
+
+void cEpgSyncThread::Disconnect() {
+	if (plugin)
+		plugin->Service("SvdrpConnection-v1.0", &svdrp);
+}
+
+void cEpgSyncThread::Execute(SvdrpCommand_v1_0 &Cmd, const char *Command) {
+	if (plugin) {
+		Cmd.command = cString::sprintf("%s\r\n", Command);
+		Cmd.handle = svdrp.handle;
+		plugin->Service("SvdrpCommand-v1.0", &Cmd);
+		return;
+	}
+	Cmd.reply.Clear();
+	Cmd.responseCode = 0;
+#if APIVERSNUM >= 20301
+	cStringList response;
+	if (ExecSVDRPCommand(serverName, Command, &response)) {
+		for (int i = 0; i < response.Size(); i++) {
+			const char *value = SVDRPValue(response[i]);
+			Cmd.reply.Add(new cLine(value ? value : ""));
+		}
+		if (response.Size() > 0)
+			Cmd.responseCode = SVDRPCode(response[response.Size() - 1]);
+	}
+#endif
+}
+
 bool cEpgSyncThread::CmdLSTE(FILE *f, const char *Arg) {
 	SvdrpCommand_v1_0 cmd;
-	cmd.command = cString::sprintf("LSTE %s\r\n", Arg ? Arg : "");
-	cmd.handle = svdrp.handle;
 
 	if (!Running())
 		return false;
 
-	plugin->Service("SvdrpCommand-v1.0", &cmd);
+	Execute(cmd, Arg ? *cString::sprintf("LSTE %s", Arg) : "LSTE");
 	cLine *line = cmd.reply.First();
 	if (cmd.responseCode == 550) {
 		// "Channel not defined" or "No schedule found"
