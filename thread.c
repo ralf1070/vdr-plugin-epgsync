@@ -11,6 +11,9 @@
 #include "thread.h"
 
 #define EPGSYNC_SLEEPMS 30
+// cSchedules::Read() processes all channels and schedules on each call,
+// so several channels are imported at once
+#define EPGSYNC_BATCHSIZE 50
 
 bool IsType(const cChannel* Channel, eChannelTypes Type)
 {
@@ -101,6 +104,7 @@ void cEpgSyncThread::Action() {
 
 	if (EpgSyncSetup.channelByChannel) {
 		// Get channel by channel
+		int pending = 0;
 		if (EpgSyncSetup.redirectChannels == rcmId) {
 			// Direct import, no mapping:
 			// loop through local channels, get channels by ID
@@ -112,8 +116,10 @@ void cEpgSyncThread::Action() {
 					lock = new cSchedulesLock();
 				if (cSchedules::Schedules(*lock)->GetSchedule(channel)) {
 					DELETENULL(lock);
-					if (CmdLSTE(f, *channel->GetChannelID().ToString())) {
+					if (CmdLSTE(f, *channel->GetChannelID().ToString()) &&
+							++pending >= EPGSYNC_BATCHSIZE) {
 						AddSchedule(f);
+						pending = 0;
 					}
 					cCondWait::SleepMs(EPGSYNC_SLEEPMS);
 				}
@@ -133,8 +139,9 @@ void cEpgSyncThread::Action() {
 				}
 			}
 			for (int i = 0; i < channelIds.Size() && Running(); i++) {
-				if (CmdLSTE(f, channelIds[i])) {
+				if (CmdLSTE(f, channelIds[i]) && ++pending >= EPGSYNC_BATCHSIZE) {
 					AddSchedule(f);
+					pending = 0;
 				}
 				cCondWait::SleepMs(EPGSYNC_SLEEPMS);
 			}
@@ -155,8 +162,10 @@ void cEpgSyncThread::Action() {
 					const char* s = line->Text();
 					const char* p = strchr(s, ' ');
 					if (p && p > s) {
-						if (CmdLSTE(f, cString::sprintf("%.*s", (int)(p - s), s))) {
+						if (CmdLSTE(f, cString::sprintf("%.*s", (int)(p - s), s)) &&
+								++pending >= EPGSYNC_BATCHSIZE) {
 							AddSchedule(f);
+							pending = 0;
 						}
 						cCondWait::SleepMs(EPGSYNC_SLEEPMS);
 					}
@@ -171,6 +180,8 @@ void cEpgSyncThread::Action() {
 					line ? line->Text() : "");
 			}
 		}
+		if (pending > 0)
+			AddSchedule(f);
 	}
 	else {
 		// Get complete epg
