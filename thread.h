@@ -18,6 +18,7 @@ class cEpgSyncThread: public cThread {
 		cPlugin *plugin;
 		SvdrpConnection_v1_0 svdrp;
 		cString serverName;
+		bool connectionLost;
 		time_t last;
 	protected:
 		virtual void Action();

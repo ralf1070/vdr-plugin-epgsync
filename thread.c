@@ -71,6 +71,7 @@ const cChannel *GetChannelByName(const char* Name, const cChannel *IgnoreChannel
 void cEpgSyncThread::Action() {
 	SetPriority(15);
 
+	connectionLost = false;
 	plugin = cPluginManager::GetPlugin("svdrpservice");
 #if APIVERSNUM < 20301
 	if (!plugin) {
@@ -134,7 +135,7 @@ void cEpgSyncThread::Action() {
 						channelIds.Append(strdup(channel->GetChannelID().ToString()));
 				}
 			}
-			for (int i = 0; i < channelIds.Size() && Running(); i++) {
+			for (int i = 0; i < channelIds.Size() && Running() && !connectionLost; i++) {
 				if (CmdLSTE(f, channelIds[i]) && ++pending >= EPGSYNC_BATCHSIZE) {
 					AddSchedule(f);
 					pending = 0;
@@ -150,7 +151,7 @@ void cEpgSyncThread::Action() {
 			Execute(cmd, "LSTC");
 
 			if (cmd.responseCode == 250) {
-				for (cLine *line = cmd.reply.First(); line && Running();
+				for (cLine *line = cmd.reply.First(); line && Running() && !connectionLost;
 						line = cmd.reply.Next(line)) {
 					const char* s = line->Text();
 					const char* p = strchr(s, ' ');
@@ -185,7 +186,9 @@ void cEpgSyncThread::Action() {
 
 	Disconnect();
 	cSchedules::Cleanup(true);
-	last = time(NULL);
+	// a sync that lost its connection doesn't count as done
+	if (!connectionLost)
+		last = time(NULL);
 }
 
 bool cEpgSyncThread::Connect() {
@@ -250,6 +253,10 @@ void cEpgSyncThread::Execute(SvdrpCommand_v1_0 &Cmd, const char *Command) {
 		if (response.Size() > 0)
 			Cmd.responseCode = SVDRPCode(response[response.Size() - 1]);
 	}
+	else if (!connectionLost) {
+		esyslog("EpgSync: Lost SVDRP connection to %s", *serverName);
+		connectionLost = true;
+	}
 #endif
 }
 
@@ -260,6 +267,8 @@ bool cEpgSyncThread::CmdLSTE(FILE *f, const char *Arg) {
 		return false;
 
 	Execute(cmd, Arg ? *cString::sprintf("LSTE %s", Arg) : "LSTE");
+	if (connectionLost)
+		return false;
 	cLine *line = cmd.reply.First();
 	if (cmd.responseCode == 550) {
 		// "Channel not defined" or "No schedule found"
@@ -342,6 +351,7 @@ void cEpgSyncThread::AddSchedule(FILE *f) {
 
 cEpgSyncThread::cEpgSyncThread(): cThread("epgsync") {
 	plugin = NULL;
+	connectionLost = false;
 	// initialized to "now", so no scheduled sync right after VDR start
 	// use syncOnStart option instead
 	last = time(NULL);
