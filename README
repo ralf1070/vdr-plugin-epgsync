@@ -164,6 +164,12 @@ remote VDR if there is no default host. The settings "Server IP",
 At startup the connection is there only once the VDRs have discovered
 each other, so epgsync waits up to 120 seconds for it.
 
+If the connection is lost during a sync, for instance because the remote
+VDR is restarted, epgsync stops the sync and imports what it has
+fetched so far. The sync doesn't count as done: if it was a scheduled
+one, it is started again right away and waits for the connection as at
+startup.
+
 While a command is executed, VDR's SVDRP connection can't be used by
 anything else, so epgsync always syncs channel by channel in this mode,
 regardless of "Sync channel by channel".
