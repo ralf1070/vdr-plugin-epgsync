@@ -174,6 +174,29 @@ While a command is executed, VDR's SVDRP connection can't be used by
 anything else, so epgsync always syncs channel by channel in this mode,
 regardless of "Sync channel by channel".
 
+Replacing the schedules
+-----------------------
+epgsync imports the EPG with VDR's own reader for epg.data. That reader
+finds an existing event only by its start time, and it never removes
+one. So the imported data alone would leave behind
+- an event whose start time the broadcaster has changed (often just by a
+  minute or two): it is added again at its new time, with the same event
+  id, and the old one stays until it is over;
+- an event that was dropped from the remote EPG.
+Over days such leftovers add up to many duplicates in the local EPG
+(seen: about 9000 duplicate events on 250 channels, against 10 on the
+remote VDR).
+
+Therefore, when epgsync has imported the complete schedule of a channel,
+it removes the events of that channel which are not in the imported
+data (same event id at the same start time). The local schedule of the
+channel then equals the remote one. This applies to every kind of sync
+except "Update now and next first", which imports only two events of
+each channel. Events used by a timer are kept. A channel that the remote
+VDR has no schedule for is left as it is. After a sync the number of
+removed events is logged. Requires VDR 2.3.1 or later; with older
+versions epgsync only adds and updates events, as before.
+
 SVDRP
 -----
 You can trigger an EPG sync with the following SVDRP command:

@@ -20,13 +20,17 @@ class cEpgSyncThread: public cThread {
 		cString serverName;
 		bool connectionLost;
 		time_t last;
+		int removedEvents;
 	protected:
 		virtual void Action();
 		bool Connect();
 		void Disconnect();
 		void Execute(SvdrpCommand_v1_0 &Cmd, const char *Command);
 		bool CmdLSTE(FILE *f, const char *Arg = NULL);
-		void AddSchedule(FILE *f);
+		// Imports the EPG data in f. If Replace is true, f holds the
+		// complete schedules of its channels, and events that are no
+		// longer in them are removed.
+		void AddSchedule(FILE *f, bool Replace = true);
 	public:
 		time_t LastRun() const { return last; };
 		cEpgSyncThread();
