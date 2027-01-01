@@ -56,12 +56,15 @@ static int RemoveStaleEvents(const tImportedEvents &Events)
 		if (!schedule)
 			continue;
 		// cSchedules::Read() has updated the event it found by the start
-		// time, so that one is kept if its id is the same
+		// time, but kept its event id, which the remote VDR may have
+		// changed; that event is kept and gets the remote id
 		std::set<const cEvent *> keep;
 		for (std::set<std::pair<tEventID, time_t> >::const_iterator e = it->second.begin(); e != it->second.end(); ++e) {
-			const cEvent *event = schedule->GetEventByTime(e->second);
-			if (event && event->EventID() == e->first)
+			cEvent *event = (cEvent *)schedule->GetEventByTime(e->second);
+			if (event) {
+				event->SetEventID(e->first);
 				keep.insert(event);
+			}
 		}
 		int n = 0;
 		const cEvent *next;
