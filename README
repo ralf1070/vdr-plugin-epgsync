@@ -165,8 +165,10 @@ remote VDR).
 
 Therefore, when epgsync has imported the complete schedule of a channel,
 it removes the events of that channel which are not in the imported
-data (same event id at the same start time). The local schedule of the
-channel then equals the remote one. This applies to every kind of sync
+data. Like VDR's reader it matches the events by their start time: the
+event the reader has updated stays, and gets the event id of the remote
+VDR (the reader keeps the old id, though broadcasters do change ids).
+The local schedule of the channel then equals the remote one. This applies to every kind of sync
 except "Update now and next first", which imports only two events of
 each channel. Events used by a timer are kept. A channel that the remote
 VDR has no schedule for is left as it is. After a sync the number of
