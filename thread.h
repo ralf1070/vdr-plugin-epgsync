@@ -18,10 +18,14 @@ class cEpgSyncThread: public cThread {
 		cPlugin *plugin;
 		SvdrpConnection_v1_0 svdrp;
 		time_t last;
+		int removedEvents;
 	protected:
 		virtual void Action();
 		bool CmdLSTE(FILE *f, const char *Arg = NULL);
-		void AddSchedule(FILE *f);
+		// Imports the EPG data in f. If Replace is true, f holds the
+		// complete schedules of its channels, and events that are no
+		// longer in them are removed.
+		void AddSchedule(FILE *f, bool Replace = true);
 	public:
 		time_t LastRun() const { return last; };
 		cEpgSyncThread();

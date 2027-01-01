@@ -7,8 +7,78 @@
 #include <unistd.h>
 #include <sys/types.h>
 #include <string.h>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
 #include "setup.h"
 #include "thread.h"
+
+#if APIVERSNUM >= 20301
+// The events of each channel in EPG data, as pairs of event id and start
+// time
+typedef std::map<std::string, std::set<std::pair<tEventID, time_t> > > tImportedEvents;
+
+static void GetImportedEvents(FILE *f, tImportedEvents &Events)
+{
+	std::set<std::pair<tEventID, time_t> > *channel = NULL;
+	cReadLine readLine;
+	char *s;
+	while ((s = readLine.Read(f)) != NULL) {
+		if (*s == 'C') {
+			char *p = skipspace(s + 1);
+			char *e = strchr(p, ' ');
+			channel = &Events[std::string(p, e ? e - p : strlen(p))];
+		}
+		else if (*s == 'E' && channel) {
+			unsigned int eventId;
+			intmax_t startTime;
+			if (sscanf(s + 1, "%u %jd", &eventId, &startTime) == 2)
+				channel->insert(std::make_pair(tEventID(eventId), time_t(startTime)));
+		}
+	}
+}
+
+// VDR's cSchedules::Read() finds an existing event only by its start time
+// and never removes one. So an event whose start time has changed on the
+// remote VDR is added a second time, and one that was dropped there stays
+// here. After a complete schedule has been read, this removes the events
+// of its channel that are not in it (unless a timer uses them). Returns the
+// number of removed events.
+static int RemoveStaleEvents(const tImportedEvents &Events)
+{
+	int removed = 0;
+	LOCK_SCHEDULES_WRITE;
+	for (tImportedEvents::const_iterator it = Events.begin(); it != Events.end(); ++it) {
+		cSchedule *schedule = (cSchedule *)Schedules->GetSchedule(tChannelID::FromString(it->first.c_str()));
+		if (!schedule)
+			continue;
+		// cSchedules::Read() has updated the event it found by the start
+		// time, so that one is kept if its id is the same
+		std::set<const cEvent *> keep;
+		for (std::set<std::pair<tEventID, time_t> >::const_iterator e = it->second.begin(); e != it->second.end(); ++e) {
+			const cEvent *event = schedule->GetEventByTime(e->second);
+			if (event && event->EventID() == e->first)
+				keep.insert(event);
+		}
+		int n = 0;
+		const cEvent *next;
+		for (const cEvent *event = schedule->Events()->First(); event; event = next) {
+			next = schedule->Events()->Next(event);
+			// events without a start time (NVOD) can't be found again
+			if (event->StartTime() > 0 && !keep.count(event) && !event->HasTimer()) {
+				schedule->DelEvent((cEvent *)event);
+				n++;
+			}
+		}
+		if (n) {
+			schedule->SetModified();
+			removed += n;
+		}
+	}
+	return removed;
+}
+#endif
 
 #define EPGSYNC_SLEEPMS 30
 
@@ -95,8 +165,10 @@ void cEpgSyncThread::Action() {
 	}
 
 	// Get now and next
+	removedEvents = 0;
 	if (EpgSyncSetup.nowNext && CmdLSTE(f, "now") && CmdLSTE(f, "next")) {
-		AddSchedule(f);
+		// only two events of each channel
+		AddSchedule(f, false);
 	}
 
 	if (EpgSyncSetup.channelByChannel) {
@@ -169,6 +241,8 @@ void cEpgSyncThread::Action() {
 	fclose(f);
 
 	plugin->Service("SvdrpConnection-v1.0", &svdrp);
+	if (removedEvents)
+		isyslog("EpgSync: removed %d events that are no longer in the remote EPG", removedEvents);
 	cSchedules::Cleanup(true);
 	last = time(NULL);
 }
@@ -250,11 +324,19 @@ bool cEpgSyncThread::CmdLSTE(FILE *f, const char *Arg) {
 	return Running();
 }
 
-void cEpgSyncThread::AddSchedule(FILE *f) {
+void cEpgSyncThread::AddSchedule(FILE *f, bool Replace) {
 	rewind(f);
 
 	if (!cSchedules::Read(f))
 		esyslog("EpgSync: Error parsing EPG data");
+#if APIVERSNUM >= 20301
+	else if (Replace) {
+		tImportedEvents events;
+		rewind(f);
+		GetImportedEvents(f, events);
+		removedEvents += RemoveStaleEvents(events);
+	}
+#endif
 
 	rewind(f);
 	if (ftruncate(fileno(f), 0) < 0) {
@@ -264,6 +346,7 @@ void cEpgSyncThread::AddSchedule(FILE *f) {
 
 cEpgSyncThread::cEpgSyncThread(): cThread("epgsync") {
 	plugin = NULL;
+	removedEvents = 0;
 	// initialized to "now", so no scheduled sync right after VDR start
 	// use syncOnStart option instead
 	last = time(NULL);
